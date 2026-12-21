@@ -158,9 +158,11 @@ function iphoneLike(duration = 60) {
   let wedged = false;
   let queued: number | null = null;
   const writes: number[] = [];
+  const seekedListeners = new Set<() => void>();
   const el = {
     duration,
     paused: true,
+    ended: false,
     playbackRate: 1,
     readyState: 1,
     get seeking() { return wedged || queued !== null; },
@@ -178,11 +180,18 @@ function iphoneLike(duration = 60) {
     },
     play: vi.fn(() => {
       el.paused = false;
+      el.ended = false;
       el.readyState = 4;
-      if (queued !== null && !wedged) { at = queued; queued = null; }
+      if (queued !== null && !wedged) {
+        at = queued;
+        queued = null;
+        setTimeout(() => [...seekedListeners].forEach((f) => f()), 0); // `seeked`, a task later
+      }
       return Promise.resolve();
     }),
     pause() { el.paused = true; },
+    addEventListener: (_: 'seeked', f: () => void) => { seekedListeners.add(f); },
+    removeEventListener: (_: 'seeked', f: () => void) => { seekedListeners.delete(f); },
     /** The data arrives on its own. */
     load() { el.readyState = 3; },
     writes,
@@ -220,18 +229,46 @@ describe('a seek on a paused element that holds no media data (iPhone)', () => {
     expect(el.currentTime).toBe(10);
   });
 
-  it('after the end, a held seek plays (the seek is made once play starts, not waited for)', async () => {
-    const el = iphoneLike() as ReturnType<typeof iphoneLike> & { ended: boolean };
+  it('after the end, a held seek then Play plays from there (seekThenPlay would wait for a seek that never lands)', async () => {
+    const el = iphoneLike();
     el.ended = true;
     const player = make(el);
     player.commands.seek(50);
     player.commands.toggle();
-    await new Promise((r) => setTimeout(r, 5));
+    await new Promise((r) => setTimeout(r, 20));
     expect(el.play).toHaveBeenCalledTimes(1);
-    el.ended = false;
-    player.events.played(); // the element's play event
     expect(el.currentTime).toBe(50);
     expect(el.seeking).toBe(false);
+  });
+
+  it('after the end, tapping a line or a chapter (seek and play) plays from there', async () => {
+    const el = iphoneLike();
+    el.ended = true;
+    const player = make(el);
+    player.commands.seek(40, { play: true });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(el.play).toHaveBeenCalledTimes(1);
+    expect(el.currentTime).toBe(40);
+    expect(player.store.getState().time).toBe(40);
+  });
+
+  it('after the end, a skip to the very end then Play restarts from 0, as the plain element does', async () => {
+    const el = iphoneLike();
+    el.ended = true;
+    const player = make(el);
+    player.commands.seek(60, { play: true });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(el.play).toHaveBeenCalledTimes(1);
+    expect(el.currentTime).toBe(0);
+  });
+
+  it('a play event while paused does not make the held seek (a play then pause in one task)', () => {
+    const el = iphoneLike();
+    const player = make(el);
+    player.commands.skipAhead();
+    player.events.played();
+    expect(el.writes).toEqual([]);
+    expect(player.store.getState().time).toBe(10);
   });
 
   it('a seek is held again after the element drops its data on pause', () => {

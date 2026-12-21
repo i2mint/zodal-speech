@@ -174,12 +174,8 @@ export function createSpeechPlayer(cues: readonly CueLike[], audio: AudioPort, c
   const toggle = () => {
     if (held) release();
     else if (!audio.paused) audio.pause();
-    else if (parked !== null) {
-      // An ended element holds no data: seekThenPlay would wait for a seek that only lands once play() runs.
-      // Play first; the seek is made when it starts (events.played).
-      if (audio.ended) start();
-      else seek(parked, { play: true });
-    } else start();
+    else if (parked !== null) seek(parked, { play: true });
+    else start();
   };
 
   const seek = (time: number, options: { play?: boolean } = {}) => {
@@ -188,6 +184,16 @@ export function createSpeechPlayer(cues: readonly CueLike[], audio: AudioPort, c
     const to = Math.max(0, duration > 0 ? Math.min(duration, time) : time);
     release();
     parked = null;
+    if (options.play && audio.paused && audio.ended && noDataYet()) {
+      // An ended element has dropped its data: seekThenPlay would wait for a seek that only lands
+      // once play() runs. Play first and make the seek as it starts (a target at the very end
+      // is not worth it: the plain element restarts from 0 and so does this).
+      if (!(duration > 0 && to >= duration)) parked = to;
+      tick();
+      start();
+      if (!audio.paused) unpark();
+      return;
+    }
     if (options.play && audio.paused) {
       const mine = new AbortController();
       held = mine;
@@ -231,7 +237,7 @@ export function createSpeechPlayer(cues: readonly CueLike[], audio: AudioPort, c
       },
       failed: () => say('This audio could not be played here.', true),
       played: () => {
-        unpark(); // played by the host's own controls: land the held seek now
+        if (!audio.paused) unpark(); // played by the host's own controls: land the held seek now
         set((d) => {
           d.playing = true;
         });
