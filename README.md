@@ -54,7 +54,7 @@ Audio without a transcript works too: pass `cues: []` and the transport is drawn
 
 ## Another renderer
 
-`createSpeechPlayer(cues, audio, config)` holds all the behaviour in a zustand store. A React renderer subscribes to `player.store` and calls `player.commands`, and adds nothing else. `AudioPort` is the part of an audio element the player uses, so a test can pass a plain object.
+`createSpeechPlayer(cues, audio, config)` holds all the behaviour in a zustand store. A React renderer subscribes to `player.store` and calls `player.commands`, and adds nothing else. `AudioPort` is the part of an audio element the player uses, so a test can pass a plain object. Give it `readyState` and forward `loadeddata` / `canplay` to `player.events.dataReady()` (the DOM renderer does): on an iPhone a seek made on a paused element with no media data never lands, so the player holds it, shows it as `store.time` (which, not `audio.currentTime`, is the position while one is held), and makes it right before the next play or when the data arrives.
 
 `SPEECH_COMMANDS` names each action once, ready to register in acture when an app has a palette, hotkeys or an MCP surface.
 

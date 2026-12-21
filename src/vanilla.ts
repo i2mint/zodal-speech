@@ -330,6 +330,8 @@ export function mountSpeechPlayer(host: HTMLElement, track: MountTrack, options:
 
   // The audio element tells the store what happened.
   listen(audio, 'loadedmetadata', events.loaded);
+  listen(audio, 'loadeddata', events.dataReady);
+  listen(audio, 'canplay', events.dataReady);
   listen(audio, 'error', events.failed);
   listen(audio, 'play', () => {
     events.played();
@@ -383,10 +385,10 @@ export function mountSpeechPlayer(host: HTMLElement, track: MountTrack, options:
         commands.toggle();
       } else if (event.key === 'ArrowLeft') {
         event.preventDefault();
-        commands.seek(audio.currentTime - ARROW_SEEK_S);
+        commands.seek(store.getState().time - ARROW_SEEK_S); // the held time, if a seek is held
       } else if (event.key === 'ArrowRight') {
         event.preventDefault();
-        commands.seek(audio.currentTime + ARROW_SEEK_S);
+        commands.seek(store.getState().time + ARROW_SEEK_S);
       }
     });
   }

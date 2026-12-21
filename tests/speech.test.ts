@@ -170,6 +170,18 @@ describe('the DOM renderer', () => {
   const mount = (opts = {}) =>
     mountSpeechPlayer(host, { title: 'T', audio: { src: 'a.mp3' }, cues: CUES }, opts);
 
+  it('holds a seek on an element with no media data, starts arrow keys from it, and makes it when data arrives', () => {
+    const { player, audio } = mount({ hotkeys: true });
+    expect(audio.readyState).toBe(0); // jsdom loads nothing
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    // Two presses of +5 s, each from the held time, up to the end of the cues.
+    expect(player.store.getState().time).toBe(9);
+    expect(audio.currentTime).toBe(0);
+    audio.dispatchEvent(new Event('canplay'));
+    expect(audio.currentTime).toBe(9);
+  });
+
   it('draws one paragraph per segment and one span per sentence, as text', () => {
     mountSpeechPlayer(host, { title: 'T', audio: { src: 'a.mp3' }, cues: [cue(0, 1, '<img src=x onerror=alert(1)>')] });
     expect(host.querySelector('img')).toBeNull();

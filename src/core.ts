@@ -29,9 +29,19 @@ export interface AudioPort {
   /** An HTMLMediaElement's; with them a tap after the end plays from the tap on Safari too (playback.ts). */
   readonly ended?: boolean;
   readonly seeking?: boolean;
+  /**
+   * An HTMLMediaElement's. With it, a seek on a paused element that holds no media data yet
+   * (readyState below `HAVE_CURRENT_DATA`) is held until play or the data arrives: on an iPhone that
+   * seek would never land and would wedge every later one. Without it, every seek is made at once.
+   */
+  readonly readyState?: number;
+  // While such a seek is held, `currentTime` is not the position: the store's `time` is.
   addEventListener?(type: 'seeked', listener: () => void): void;
   removeEventListener?(type: 'seeked', listener: () => void): void;
 }
+
+/** HTMLMediaElement.HAVE_CURRENT_DATA: the first readyState at which a seek on a paused element lands. */
+export const HAVE_CURRENT_DATA = 2;
 
 export interface SpeechPlayerState {
   time: number;
@@ -81,6 +91,8 @@ export interface SpeechPlayer {
     failed(): void;
     played(): void;
     paused(): void;
+    /** Media data arrived (`loadeddata`, `canplay`): a seek held while there was none is made now. */
+    dataReady(): void;
   };
   commands: {
     toggle(): void;
@@ -114,8 +126,21 @@ export function createSpeechPlayer(cues: readonly CueLike[], audio: AudioPort, c
   );
   const set = (recipe: (draft: SpeechPlayerState) => void) => store.setState(recipe as never);
 
+  // A seek on a paused element with no media data never lands on an iPhone and wedges the later
+  // ones (i2mint/zodal-speech#13): it is held here, shown as the time, and made right before the
+  // next play or when data arrives. The last one wins.
+  let parked: number | null = null;
+  const position = () => parked ?? audio.currentTime;
+  const noDataYet = () => audio.paused && (audio.readyState ?? HAVE_CURRENT_DATA) < HAVE_CURRENT_DATA;
+  const unpark = () => {
+    if (parked === null) return;
+    const to = parked;
+    parked = null;
+    audio.currentTime = to;
+  };
+
   const tick = () => {
-    const time = audio.currentTime;
+    const time = position();
     const cue = cueAt(cues, time);
     const word = wordAt(cues[cue], time);
     const now = store.getState();
@@ -149,6 +174,7 @@ export function createSpeechPlayer(cues: readonly CueLike[], audio: AudioPort, c
   const toggle = () => {
     if (held) release();
     else if (!audio.paused) audio.pause();
+    else if (parked !== null) seek(parked, { play: true });
     else start();
   };
 
@@ -157,6 +183,17 @@ export function createSpeechPlayer(cues: readonly CueLike[], audio: AudioPort, c
     // Before the length is known (audio with no transcript, metadata not loaded) only 0 bounds it.
     const to = Math.max(0, duration > 0 ? Math.min(duration, time) : time);
     release();
+    parked = null;
+    if (options.play && audio.paused && audio.ended && noDataYet()) {
+      // An ended element has dropped its data: seekThenPlay would wait for a seek that only lands
+      // once play() runs. Play first and make the seek as it starts (a target at the very end
+      // is not worth it: the plain element restarts from 0 and so does this).
+      if (!(duration > 0 && to >= duration)) parked = to;
+      tick();
+      start();
+      if (!audio.paused) unpark();
+      return;
+    }
     if (options.play && audio.paused) {
       const mine = new AbortController();
       held = mine;
@@ -164,6 +201,8 @@ export function createSpeechPlayer(cues: readonly CueLike[], audio: AudioPort, c
         () => { if (held === mine) held = null; },
         () => undefined, // cancelled: nothing to play
       );
+    } else if (noDataYet()) {
+      parked = to;
     } else {
       audio.currentTime = to;
     }
@@ -189,12 +228,21 @@ export function createSpeechPlayer(cues: readonly CueLike[], audio: AudioPort, c
           d.status = '';
           d.failed = false;
         });
+        // A seek held before the length was known may lie past the end.
+        const { duration: known } = store.getState();
+        if (parked !== null && known > 0 && parked > known) {
+          parked = known;
+          tick();
+        }
       },
       failed: () => say('This audio could not be played here.', true),
-      played: () =>
+      played: () => {
+        if (!audio.paused) unpark(); // played by the host's own controls: land the held seek now
         set((d) => {
           d.playing = true;
-        }),
+        });
+      },
+      dataReady: unpark,
       paused: () =>
         set((d) => {
           d.playing = false;
@@ -203,8 +251,8 @@ export function createSpeechPlayer(cues: readonly CueLike[], audio: AudioPort, c
     commands: {
       toggle,
       seek,
-      skipBack: () => seek(audio.currentTime - config.skipBackS),
-      skipAhead: () => seek(audio.currentTime + config.skipAheadS),
+      skipBack: () => seek(position() - config.skipBackS),
+      skipAhead: () => seek(position() + config.skipAheadS),
       playCue(index) {
         const cue = cues[index];
         if (!cue) return;
