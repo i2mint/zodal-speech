@@ -330,6 +330,8 @@ export function mountSpeechPlayer(host: HTMLElement, track: MountTrack, options:
 
   // The audio element tells the store what happened.
   listen(audio, 'loadedmetadata', events.loaded);
+  listen(audio, 'loadeddata', events.dataReady);
+  listen(audio, 'canplay', events.dataReady);
   listen(audio, 'error', events.failed);
   listen(audio, 'play', () => {
     events.played();

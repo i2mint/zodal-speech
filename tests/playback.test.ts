@@ -146,3 +146,139 @@ describe('the media player', () => {
     expect(el.play).not.toHaveBeenCalled();
   });
 });
+
+/**
+ * An element that behaves like WebKit's on an iPhone (annals, 2026-12-20): paused, it loads its
+ * metadata and no media data (readyState 1). A seek made then never lands: `seeking` stays true and
+ * every later seek queues behind it. A seek made right before play() lands, as one on an element
+ * that has data does.
+ */
+function iphoneLike(duration = 60) {
+  let at = 0;
+  let wedged = false;
+  let queued: number | null = null;
+  const writes: number[] = [];
+  const el = {
+    duration,
+    paused: true,
+    playbackRate: 1,
+    readyState: 1,
+    get seeking() { return wedged || queued !== null; },
+    get currentTime() { return queued ?? at; },
+    set currentTime(t: number) {
+      writes.push(t);
+      if (wedged) return; // queued behind the seek that never lands
+      if (el.paused && el.readyState < 2) {
+        // Lands only if play() follows in the same task; else it never does.
+        queued = t;
+        setTimeout(() => { if (queued !== null) wedged = true; }, 0);
+        return;
+      }
+      at = t;
+    },
+    play: vi.fn(() => {
+      el.paused = false;
+      el.readyState = 4;
+      if (queued !== null && !wedged) { at = queued; queued = null; }
+      return Promise.resolve();
+    }),
+    pause() { el.paused = true; },
+    /** The data arrives on its own. */
+    load() { el.readyState = 3; },
+    writes,
+  };
+  return el;
+}
+
+describe('a seek on a paused element that holds no media data (iPhone)', () => {
+  const cues = [{ start: 0, end: 60, text: 'One.', speaker: 'n', segment: 0, words: [] }];
+  const make = (el: ReturnType<typeof iphoneLike>) =>
+    createSpeechPlayer(cues, el as unknown as AudioPort, { speeds: [1], skipBackS: 10, skipAheadS: 10 });
+
+  it('is held, shown as the time, and made right before the play: the element then plays from there', async () => {
+    const el = iphoneLike();
+    const player = make(el);
+    player.commands.skipAhead();
+    expect(el.writes).toEqual([]);
+    expect(el.seeking).toBe(false);
+    expect(player.store.getState().time).toBe(10);
+    player.commands.toggle();
+    await Promise.resolve();
+    expect(el.writes).toEqual([10]);
+    expect(el.currentTime).toBe(10);
+    expect(el.play).toHaveBeenCalledTimes(1);
+  });
+
+  it('the last held seek wins, and skips add up from the held time', () => {
+    const el = iphoneLike();
+    const player = make(el);
+    player.commands.skipAhead();
+    player.commands.skipAhead();
+    player.commands.skipBack();
+    player.commands.seek(33);
+    expect(player.store.getState().time).toBe(33);
+    player.tick(); // a frame must not put the element's 0 back
+    expect(player.store.getState().time).toBe(33);
+    expect(el.writes).toEqual([]);
+  });
+
+  it('a committed scrub is held the same way', () => {
+    const el = iphoneLike();
+    const player = make(el);
+    player.commands.scrub(25);
+    player.commands.commitScrub();
+    expect(el.seeking).toBe(false);
+    expect(player.store.getState().time).toBe(25);
+  });
+
+  it('is made when the data arrives on its own, and later seeks then land', () => {
+    const el = iphoneLike();
+    const player = make(el);
+    player.commands.seek(12);
+    el.load();
+    player.events.dataReady();
+    expect(el.currentTime).toBe(12);
+    player.commands.skipAhead();
+    expect(el.currentTime).toBe(22);
+  });
+
+  it('is made when the host plays the element itself', () => {
+    const el = iphoneLike();
+    const player = make(el);
+    player.commands.seek(7);
+    void el.play();
+    player.events.played();
+    expect(el.currentTime).toBe(7);
+  });
+
+  it('a tap on a line plays from it and drops what was held', async () => {
+    const el = iphoneLike();
+    const player = make(el);
+    player.commands.seek(40);
+    player.commands.playCue(0);
+    await Promise.resolve();
+    expect(el.writes).toEqual([0]);
+    expect(el.play).toHaveBeenCalledTimes(1);
+  });
+
+  it('is not held when the element has data, or when it is playing', () => {
+    const el = iphoneLike();
+    el.readyState = 3;
+    const player = make(el);
+    player.commands.seek(5);
+    expect(el.writes).toEqual([5]);
+    const playing = iphoneLike();
+    playing.paused = false;
+    make(playing).commands.seek(5);
+    expect(playing.writes).toEqual([5]);
+  });
+
+  it('an element that does not report readyState is seeked at once, as before', () => {
+    const el = iphoneLike() as Partial<ReturnType<typeof iphoneLike>>;
+    delete el.readyState;
+    const writes: number[] = [];
+    const port = { duration: 60, paused: true, playbackRate: 1, play: () => undefined, pause: () => undefined, set currentTime(t: number) { writes.push(t); }, get currentTime() { return 0; } };
+    createSpeechPlayer(cues, port as unknown as AudioPort, { speeds: [1], skipBackS: 10, skipAheadS: 10 }).commands.seek(9);
+    expect(writes).toEqual([9]);
+  });
+});
