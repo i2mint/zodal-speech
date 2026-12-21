@@ -174,8 +174,12 @@ export function createSpeechPlayer(cues: readonly CueLike[], audio: AudioPort, c
   const toggle = () => {
     if (held) release();
     else if (!audio.paused) audio.pause();
-    else if (parked !== null) seek(parked, { play: true });
-    else start();
+    else if (parked !== null) {
+      // An ended element holds no data: seekThenPlay would wait for a seek that only lands once play() runs.
+      // Play first; the seek is made when it starts (events.played).
+      if (audio.ended) start();
+      else seek(parked, { play: true });
+    } else start();
   };
 
   const seek = (time: number, options: { play?: boolean } = {}) => {

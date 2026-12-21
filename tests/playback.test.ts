@@ -220,6 +220,20 @@ describe('a seek on a paused element that holds no media data (iPhone)', () => {
     expect(el.currentTime).toBe(10);
   });
 
+  it('after the end, a held seek plays (the seek is made once play starts, not waited for)', async () => {
+    const el = iphoneLike() as ReturnType<typeof iphoneLike> & { ended: boolean };
+    el.ended = true;
+    const player = make(el);
+    player.commands.seek(50);
+    player.commands.toggle();
+    await new Promise((r) => setTimeout(r, 5));
+    expect(el.play).toHaveBeenCalledTimes(1);
+    el.ended = false;
+    player.events.played(); // the element's play event
+    expect(el.currentTime).toBe(50);
+    expect(el.seeking).toBe(false);
+  });
+
   it('a seek is held again after the element drops its data on pause', () => {
     const el = iphoneLike();
     const player = make(el);
