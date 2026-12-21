@@ -209,6 +209,41 @@ describe('a seek on a paused element that holds no media data (iPhone)', () => {
     expect(el.play).toHaveBeenCalledTimes(1);
   });
 
+  it('still lands after a wait between the skip and the play (the element would have wedged)', async () => {
+    const el = iphoneLike();
+    const player = make(el);
+    player.commands.skipAhead();
+    await new Promise((r) => setTimeout(r, 5));
+    player.commands.toggle();
+    await new Promise((r) => setTimeout(r, 5));
+    expect(el.seeking).toBe(false);
+    expect(el.currentTime).toBe(10);
+  });
+
+  it('a seek is held again after the element drops its data on pause', () => {
+    const el = iphoneLike();
+    const player = make(el);
+    player.commands.toggle();
+    expect(el.paused).toBe(false);
+    el.pause();
+    el.readyState = 1; // iOS drops the buffered data of a paused element
+    el.writes.length = 0;
+    player.commands.skipAhead();
+    expect(el.writes).toEqual([]);
+    expect(player.store.getState().time).toBeGreaterThanOrEqual(10);
+  });
+
+  it('a seek held before the length was known is capped when it arrives', () => {
+    const el = iphoneLike(30);
+    const noLength = createSpeechPlayer([], el as unknown as AudioPort, { speeds: [1], skipBackS: 10, skipAheadS: 10 });
+    for (let i = 0; i < 5; i++) noLength.commands.skipAhead();
+    expect(noLength.store.getState().time).toBe(50);
+    noLength.events.loaded();
+    expect(noLength.store.getState().time).toBe(30);
+    noLength.commands.skipBack();
+    expect(noLength.store.getState().time).toBe(20);
+  });
+
   it('the last held seek wins, and skips add up from the held time', () => {
     const el = iphoneLike();
     const player = make(el);

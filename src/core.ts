@@ -35,6 +35,7 @@ export interface AudioPort {
    * seek would never land and would wedge every later one. Without it, every seek is made at once.
    */
   readonly readyState?: number;
+  // While such a seek is held, `currentTime` is not the position: the store's `time` is.
   addEventListener?(type: 'seeked', listener: () => void): void;
   removeEventListener?(type: 'seeked', listener: () => void): void;
 }
@@ -217,6 +218,12 @@ export function createSpeechPlayer(cues: readonly CueLike[], audio: AudioPort, c
           d.status = '';
           d.failed = false;
         });
+        // A seek held before the length was known may lie past the end.
+        const { duration: known } = store.getState();
+        if (parked !== null && known > 0 && parked > known) {
+          parked = known;
+          tick();
+        }
       },
       failed: () => say('This audio could not be played here.', true),
       played: () => {
